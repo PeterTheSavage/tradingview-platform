@@ -1,0 +1,553 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+  binaryTargets   = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  directUrl  = env("DIRECT_URL")
+  extensions = [timescaledb]
+}
+
+// ==========================================
+// USER & AUTHENTICATION
+// ==========================================
+
+enum UserRole {
+  ADMIN
+  USER
+  VIP
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  BANNED
+  PENDING_VERIFICATION
+}
+
+enum KYCStatus {
+  NOT_SUBMITTED
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model User {
+  id                String     @id @default(uuid())
+  email             String     @unique
+  passwordHash      String
+  role              UserRole   @default(USER)
+  status            UserStatus @default(PENDING_VERIFICATION)
+  kycStatus         KYCStatus  @default(NOT_SUBMITTED)
+  firstName         String?
+  lastName          String?
+  country           String?
+  phoneNumber       String?
+  referralCode      String?    @unique
+  referredBy        String?
+  twoFactorEnabled  Boolean    @default(false)
+  twoFactorSecret   String?
+  apiKeyEnabled     Boolean    @default(false)
+  createdAt         DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime   @updatedAt @db.Timestamptz(3)
+  lastLoginAt       DateTime?  @db.Timestamptz(3)
+
+  accounts          Account[]
+  orders            Order[]
+  trades            Trade[]
+  positions         Position[]
+  refreshTokens     RefreshToken[]
+  apiKeys           ApiKey[]
+  notifications     Notification[]
+
+  @@index([email])
+  @@index([referralCode])
+  @@map("users")
+}
+
+model RefreshToken {
+  id          String   @id @default(uuid())
+  userId      String
+  token       String   @unique
+  family      String   // Token family for rotation
+  expiresAt   DateTime @db.Timestamptz(3)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  revokedAt   DateTime? @db.Timestamptz(3)
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([token])
+  @@index([family])
+  @@map("refresh_tokens")
+}
+
+model ApiKey {
+  id          String   @id @default(uuid())
+  userId      String
+  name        String
+  keyHash     String   @unique
+  permissions String[] // Array of permission strings
+  lastUsedAt  DateTime? @db.Timestamptz(3)
+  expiresAt   DateTime? @db.Timestamptz(3)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  revokedAt   DateTime? @db.Timestamptz(3)
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([keyHash])
+  @@map("api_keys")
+}
+
+// ==========================================
+// ACCOUNTS & BALANCES
+// ==========================================
+
+enum AccountType {
+  SPOT
+  MARGIN
+  FUTURES
+}
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+
+model Account {
+  id          String        @id @default(uuid())
+  userId      String
+  type        AccountType   @default(FUTURES)
+  currency    String        @default("USDT")
+  status      AccountStatus @default(ACTIVE)
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime      @updatedAt @db.Timestamptz(3)
+
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  balances    Balance[]
+  orders      Order[]
+  trades      Trade[]
+  positions   Position[]
+  ledgerAccounts LedgerAccount[]
+
+  @@unique([userId, type, currency])
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Balance {
+  id          String   @id @default(uuid())
+  accountId   String
+  currency    String
+  available   Decimal  @default(0) @db.Decimal(38, 18)
+  locked      Decimal  @default(0) @db.Decimal(38, 18)
+  total       Decimal  @default(0) @db.Decimal(38, 18)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  account     Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, currency])
+  @@index([accountId])
+  @@map("balances")
+}
+
+// ==========================================
+// ASSETS & SYMBOLS
+// ==========================================
+
+enum AssetClass {
+  SPOT
+  LINEAR_PERPETUAL
+  INVERSE_PERPETUAL
+  FUTURES
+  OPTIONS
+}
+
+model Asset {
+  id                    String     @id @default(uuid())
+  symbol                String     @unique // e.g., 'BTCUSDT'
+  name                  String     // e.g., 'Bitcoin/USDT Perpetual'
+  baseCoin              String     // e.g., 'BTC'
+  quoteCoin             String     // e.g., 'USDT'
+  assetClass            AssetClass @default(LINEAR_PERPETUAL)
+  enabled               Boolean    @default(true)
+  minOrderSize          Decimal    @db.Decimal(38, 18)
+  maxOrderSize          Decimal    @db.Decimal(38, 18)
+  tickSize              Decimal    @db.Decimal(38, 18) // Min price increment
+  stepSize              Decimal    @db.Decimal(38, 18) // Min quantity increment
+  makerFee              Decimal    @default(0.0002) @db.Decimal(10, 6)
+  takerFee              Decimal    @default(0.0006) @db.Decimal(10, 6)
+  maxLeverage           Int        @default(100)
+  maintenanceMarginRate Decimal    @db.Decimal(10, 6)
+  fundingInterval       Int?       // Hours for perpetuals
+  settlementCurrency    String?
+  contractSize          Decimal?   @db.Decimal(38, 18) // For inverse contracts
+  venueSymbol           String?    // Bybit symbol
+  createdAt             DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime   @updatedAt @db.Timestamptz(3)
+
+  orders                Order[]
+  trades                Trade[]
+  positions             Position[]
+  leverageTiers         LeverageTier[]
+
+  @@index([symbol])
+  @@index([enabled])
+  @@index([assetClass])
+  @@map("assets")
+}
+
+model LeverageTier {
+  id                    String   @id @default(uuid())
+  assetId               String
+  minNotional           Decimal  @db.Decimal(38, 18)
+  maxNotional           Decimal  @db.Decimal(38, 18)
+  maxLeverage           Int
+  maintenanceMarginRate Decimal  @db.Decimal(10, 6)
+  startingMargin        Decimal  @db.Decimal(10, 6)
+
+  asset                 Asset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([assetId])
+  @@index([minNotional, maxNotional])
+  @@map("leverage_tiers")
+}
+
+// ==========================================
+// ORDERS
+// ==========================================
+
+enum OrderSide {
+  BUY
+  SELL
+}
+
+enum OrderType {
+  MARKET
+  LIMIT
+  STOP
+  STOP_LIMIT
+}
+
+enum OrderStatus {
+  NEW
+  ACCEPTED
+  PARTIALLY_FILLED
+  FILLED
+  CANCELLED
+  REJECTED
+  EXPIRED
+}
+
+enum TimeInForce {
+  GTC // Good Till Cancel
+  IOC // Immediate or Cancel
+  FOK // Fill or Kill
+  DAY // Day order
+}
+
+model Order {
+  id              String       @id @default(uuid())
+  clientOrderId   String?      @unique
+  userId          String
+  accountId       String
+  assetId         String
+  side            OrderSide
+  type            OrderType
+  status          OrderStatus  @default(NEW)
+  quantity        Decimal      @db.Decimal(38, 18)
+  price           Decimal?     @db.Decimal(38, 18)
+  stopPrice       Decimal?     @db.Decimal(38, 18)
+  filledQuantity  Decimal      @default(0) @db.Decimal(38, 18)
+  avgFillPrice    Decimal?     @db.Decimal(38, 18)
+  timeInForce     TimeInForce  @default(GTC)
+  reduceOnly      Boolean      @default(false)
+  postOnly        Boolean      @default(false)
+  hidden          Boolean      @default(false)
+  venueOrderId    String?
+  rejectionReason String?
+  createdAt       DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime     @updatedAt @db.Timestamptz(3)
+  expiresAt       DateTime?    @db.Timestamptz(3)
+
+  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account         Account      @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  asset           Asset        @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  trades          Trade[]
+
+  @@index([userId])
+  @@index([accountId])
+  @@index([assetId])
+  @@index([status])
+  @@index([createdAt])
+  @@index([clientOrderId])
+  @@index([venueOrderId])
+  @@map("orders")
+}
+
+// ==========================================
+// TRADES & EXECUTIONS
+// ==========================================
+
+model Trade {
+  id            String   @id @default(uuid())
+  orderId       String
+  userId        String
+  accountId     String
+  assetId       String
+  quantity      Decimal  @db.Decimal(38, 18)
+  price         Decimal  @db.Decimal(38, 18)
+  fee           Decimal  @db.Decimal(38, 18)
+  feeCurrency   String
+  side          OrderSide
+  realizedPnL   Decimal? @db.Decimal(38, 18)
+  venueTradeId  String?
+  occurredAt    DateTime @default(now()) @db.Timestamptz(3)
+
+  order         Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account       Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  asset         Asset    @relation(fields: [assetId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([userId])
+  @@index([accountId])
+  @@index([assetId])
+  @@index([occurredAt])
+  @@index([venueTradeId])
+  @@map("trades")
+}
+
+// ==========================================
+// POSITIONS
+// ==========================================
+
+enum PositionSide {
+  LONG
+  SHORT
+}
+
+model Position {
+  id                 String       @id @default(uuid())
+  userId             String
+  accountId          String
+  assetId            String
+  side               PositionSide
+  quantity           Decimal      @db.Decimal(38, 18)
+  entryPrice         Decimal      @db.Decimal(38, 18)
+  markPrice          Decimal      @db.Decimal(38, 18)
+  liquidationPrice   Decimal?     @db.Decimal(38, 18)
+  unrealizedPnL      Decimal      @default(0) @db.Decimal(38, 18)
+  realizedPnL        Decimal      @default(0) @db.Decimal(38, 18)
+  margin             Decimal      @db.Decimal(38, 18)
+  leverage           Int
+  maintenanceMargin  Decimal      @db.Decimal(38, 18)
+  marginRatio        Decimal      @db.Decimal(10, 6)
+  createdAt          DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime     @updatedAt @db.Timestamptz(3)
+
+  user               User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account            Account      @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  asset              Asset        @relation(fields: [assetId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, accountId, assetId])
+  @@index([userId])
+  @@index([accountId])
+  @@index([assetId])
+  @@index([updatedAt])
+  @@map("positions")
+}
+
+// ==========================================
+// LEDGER (Double-Entry Accounting)
+// ==========================================
+
+enum LedgerSide {
+  DEBIT
+  CREDIT
+}
+
+enum LedgerRefType {
+  DEPOSIT
+  WITHDRAWAL
+  TRADE
+  FEE
+  FUNDING
+  LIQUIDATION
+  TRANSFER
+  ADJUSTMENT
+}
+
+model LedgerAccount {
+  id          String   @id @default(uuid())
+  accountId   String
+  currency    String
+  purpose     String   // e.g., 'MAIN', 'FEE_POOL', 'INSURANCE_FUND'
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  account     Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  entries     LedgerEntry[]
+
+  @@unique([accountId, currency, purpose])
+  @@index([accountId])
+  @@map("ledger_accounts")
+}
+
+model LedgerEntry {
+  id              String        @id @default(uuid())
+  batchId         String        // Links debit and credit entries
+  ledgerAccountId String
+  side            LedgerSide
+  amount          Decimal       @db.Decimal(38, 18)
+  refType         LedgerRefType
+  refId           String
+  description     String?
+  postedAt        DateTime      @default(now()) @db.Timestamptz(3)
+
+  ledgerAccount   LedgerAccount @relation(fields: [ledgerAccountId], references: [id], onDelete: Cascade)
+
+  @@index([ledgerAccountId])
+  @@index([batchId])
+  @@index([refType, refId])
+  @@index([postedAt])
+  @@map("ledger_entries")
+}
+
+// ==========================================
+// FEE TIERS
+// ==========================================
+
+model FeeTier {
+  id                    String  @id @default(uuid())
+  tier                  Int     @unique
+  minVolume30d          Decimal @db.Decimal(38, 18)
+  makerFee              Decimal @db.Decimal(10, 6)
+  takerFee              Decimal @db.Decimal(10, 6)
+  withdrawalFeeDiscount Decimal @default(0) @db.Decimal(10, 6)
+
+  @@index([tier])
+  @@map("fee_tiers")
+}
+
+// ==========================================
+// AI CONFIGURATION
+// ==========================================
+
+model AIConfig {
+  id                  String   @id @default(uuid())
+  apiUrl              String
+  model               String
+  apiKey              String   // Should be encrypted
+  temperature         Float    @default(0.7)
+  maxTokens           Int      @default(2000)
+  enabled             Boolean  @default(true)
+  rateLimitPerMinute  Int      @default(60)
+  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
+  updatedBy           String
+
+  @@map("ai_config")
+}
+
+// ==========================================
+// NOTIFICATIONS
+// ==========================================
+
+enum NotificationType {
+  ORDER_FILLED
+  ORDER_REJECTED
+  POSITION_LIQUIDATED
+  MARGIN_CALL
+  WITHDRAWAL_PROCESSED
+  DEPOSIT_CONFIRMED
+  SECURITY_ALERT
+  SYSTEM_ANNOUNCEMENT
+}
+
+enum NotificationStatus {
+  UNREAD
+  READ
+  ARCHIVED
+}
+
+model Notification {
+  id        String             @id @default(uuid())
+  userId    String
+  type      NotificationType
+  status    NotificationStatus @default(UNREAD)
+  title     String
+  message   String
+  data      Json?
+  createdAt DateTime           @default(now()) @db.Timestamptz(3)
+  readAt    DateTime?          @db.Timestamptz(3)
+
+  user      User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+// ==========================================
+// MARKET DATA (TimescaleDB Hypertables)
+// ==========================================
+
+model MarketDataTick {
+  id        BigInt   @id @default(autoincrement())
+  symbol    String
+  price     Decimal  @db.Decimal(38, 18)
+  quantity  Decimal  @db.Decimal(38, 18)
+  side      OrderSide
+  timestamp DateTime @db.Timestamptz(3)
+
+  @@index([symbol, timestamp(sort: Desc)])
+  @@map("market_data_ticks")
+}
+
+model Candlestick {
+  id          BigInt   @id @default(autoincrement())
+  symbol      String
+  interval    String   // '1m', '5m', '15m', '1h', '4h', '1d'
+  openTime    DateTime @db.Timestamptz(3)
+  closeTime   DateTime @db.Timestamptz(3)
+  open        Decimal  @db.Decimal(38, 18)
+  high        Decimal  @db.Decimal(38, 18)
+  low         Decimal  @db.Decimal(38, 18)
+  close       Decimal  @db.Decimal(38, 18)
+  volume      Decimal  @db.Decimal(38, 18)
+  quoteVolume Decimal  @db.Decimal(38, 18)
+  trades      Int
+
+  @@unique([symbol, interval, openTime])
+  @@index([symbol, interval, openTime(sort: Desc)])
+  @@map("candlesticks")
+}
+
+// ==========================================
+// AUDIT LOG
+// ==========================================
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  userId      String?
+  action      String
+  entity      String
+  entityId    String?
+  changes     Json?
+  ipAddress   String?
+  userAgent   String?
+  occurredAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([userId])
+  @@index([entity, entityId])
+  @@index([occurredAt])
+  @@map("audit_logs")
+}

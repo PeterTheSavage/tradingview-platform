@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "./dist",
+    "baseUrl": "./",
+    "paths": {
+      "@trading-platform/shared-types": ["../../packages/shared-types/src"],
+      "@trading-platform/database": ["../../packages/database/src"],
+      "@trading-platform/config": ["../../packages/config/src"],
+      "@trading-platform/kafka-events": ["../../packages/kafka-events/src"]
+    }
+  },
+  "include": ["src/**/*", "../../packages/*/src/**/*"],
+  "exclude": ["node_modules", "dist", "test", "**/*spec.ts"]
+}
